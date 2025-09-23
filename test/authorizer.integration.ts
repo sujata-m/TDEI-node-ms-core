@@ -1,3 +1,4 @@
+import axios from "axios";
 import { Core } from "../src/core";
 import { PermissionRequest } from "../src/core/auth/model/permission_request";
 import { HostedAuthorizer } from "../src/core/auth/provider/hosted/hosted_authorizer";
@@ -6,6 +7,10 @@ import { SimulatedAuthorizer } from "../src/core/auth/provider/simulated/simulat
 require('dotenv').config()
 
 describe('Authorizer (Hosted and Simulated)', () => {
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
 
     it('Should give HostedAuthorizer for configuration', () => {
         // Arrange and act
@@ -82,54 +87,78 @@ describe('Authorizer (Hosted and Simulated)', () => {
 
     it('Should respond true when user has permission', async () => {
         // Arrange
-        const authorizer = Core.getAuthorizer({ provider: "Hosted", apiUrl: "https://tdei-auth-n-z-dev.azurewebsites.net/api/v1/hasPermission" });
+        const baseUrl = "https://tdei-auth-n-z-dev.azurewebsites.net/api/v1/hasPermission";
+        const axiosGetMock = jest.spyOn(axios, "get").mockResolvedValueOnce({ data: true } as any);
+        const authorizer = Core.getAuthorizer({ provider: "Hosted", apiUrl: baseUrl });
         const permissionRequest = new PermissionRequest({
             userId: "7961d767-a352-464f-95b6-cd1c5189a93c",
             projectGroupId: "5e339544-3b12-40a5-8acd-78c66d1fa981",
             permssions: ["poc"],
             shouldSatisfyAll: false
         });
+
         // Act and assert
         await expect(authorizer?.hasPermission(permissionRequest)).resolves.toEqual(true);
+        expect(axiosGetMock).toHaveBeenCalledTimes(1);
+        const [url, options] = axiosGetMock.mock.calls[0];
+        expect(url).toEqual(baseUrl);
+        expect(options?.params.toString()).toEqual(permissionRequest.getSearchParams().toString());
 
     });
 
     it('Should respond false if user does not have permission', async () => {
         // Arrange
-        const authorizer = Core.getAuthorizer({ provider: "Hosted", apiUrl: "https://tdei-auth-n-z-dev.azurewebsites.net/api/v1/hasPermission" });
-        var permissionRequest = new PermissionRequest({
+        const baseUrl = "https://tdei-auth-n-z-dev.azurewebsites.net/api/v1/hasPermission";
+        const axiosGetMock = jest.spyOn(axios, "get").mockResolvedValueOnce({ data: false } as any);
+        const authorizer = Core.getAuthorizer({ provider: "Hosted", apiUrl: baseUrl });
+        const permissionRequest = new PermissionRequest({
             userId: "sample user id",
             projectGroupId: "5e339544-3b12-40a5-8acd-78c66d1fa981",
             permssions: ["poc"],
             shouldSatisfyAll: false
         });
+
         // Act and assert
         await expect(authorizer?.hasPermission(permissionRequest)).resolves.toEqual(false);
+        expect(axiosGetMock).toHaveBeenCalledTimes(1);
+        const [url, options] = axiosGetMock.mock.calls[0];
+        expect(url).toEqual(baseUrl);
+        expect(options?.params.toString()).toEqual(permissionRequest.getSearchParams().toString());
     });
 
     it('Should respond true if user has all the permissions required', async () => {
         // Arrange
-        const authorizer = Core.getAuthorizer({ provider: "Hosted", apiUrl: "https://tdei-auth-n-z-dev.azurewebsites.net/api/v1/hasPermission" });
-        var permissionRequest = new PermissionRequest({
+        const baseUrl = "https://tdei-auth-n-z-dev.azurewebsites.net/api/v1/hasPermission";
+        const axiosGetMock = jest.spyOn(axios, "get").mockResolvedValueOnce({ data: false } as any);
+        const authorizer = Core.getAuthorizer({ provider: "Hosted", apiUrl: baseUrl });
+        const permissionRequest = new PermissionRequest({
             userId: "sample user id",
             projectGroupId: "5e339544-3b12-40a5-8acd-78c66d1fa981",
             permssions: ["poc"],
             shouldSatisfyAll: true
         });
+
         // Act and assert
         await expect(authorizer?.hasPermission(permissionRequest)).resolves.toEqual(false);
+        expect(axiosGetMock).toHaveBeenCalledTimes(1);
+        const [url, options] = axiosGetMock.mock.calls[0];
+        expect(url).toEqual(baseUrl);
+        expect(options?.params.toString()).toEqual(permissionRequest.getSearchParams().toString());
 
-    })
+    });
 
     it('Should reject if the URL is malformed', async () => {
         // Arrange
+        const axiosError = new Error("Invalid URL");
+        jest.spyOn(axios, "get").mockRejectedValueOnce(axiosError);
         const authorizer = Core.getAuthorizer({ provider: "Hosted", apiUrl: "<sample URL>" });
-        var permissionRequest = new PermissionRequest({
+        const permissionRequest = new PermissionRequest({
             userId: "7961d767-a352-464f-95b6-cd1c5189a93c",
             projectGroupId: "5e339544-3b12-40a5-8acd-78c66d1fa981",
             permssions: ["poc"],
             shouldSatisfyAll: false
         });
+
         // Act and assert
         await expect(authorizer?.hasPermission(permissionRequest)).rejects.toThrowError();
     });
