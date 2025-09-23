@@ -1,5 +1,6 @@
 import { ServiceBusClient, ServiceBusReceiver, ServiceBusSender, ServiceBusReceivedMessage } from "@azure/service-bus";
 import { IQueueConfig } from "../../../models/abstracts/iqueueconfig";
+import { ILoggable } from "../../logger/abstracts/ILoggable";
 import { IMessageTopic, ITopicSubscription } from "../abstracts/IMessage-topic";
 import { QueueMessage } from "../models/queue-message";
 import { AzureQueueConfig } from "./azure-queue-config";
@@ -11,8 +12,9 @@ export class AzureServiceBusTopic implements IMessageTopic {
     private topic: string;
     private maxConcurrentMessages: number;
     private lockRenewalTime: number;
+    private logger?: ILoggable;
 
-    constructor(config: IQueueConfig, topic: string, maxConcurrentMessages: number = 1) {
+    constructor(config: IQueueConfig, topic: string, maxConcurrentMessages: number = 1, logger?: ILoggable) {
         let azureQueueConfig = AzureQueueConfig.default();
         if (config instanceof AzureQueueConfig) {
             azureQueueConfig = config;
@@ -23,6 +25,10 @@ export class AzureServiceBusTopic implements IMessageTopic {
         this.topic = topic;
         this.maxConcurrentMessages = maxConcurrentMessages;
         this.lockRenewalTime = 25 * 1000; // 25 seconds
+        this.logger = logger;
+        this.logDebug('Azure Service Bus topic initialized', {
+            maxConcurrentMessages: this.maxConcurrentMessages,
+        });
     }
 
     /**
@@ -30,32 +36,55 @@ export class AzureServiceBusTopic implements IMessageTopic {
     * If errors occur, the receiver is recreated if necessary, and polling continues.
     */
     subscribe(subscription: string, handler: ITopicSubscription): Promise<void> {
+        this.logDebug('Starting subscription loop', { subscription });
         return new Promise((resolve, reject) => {
             try {
                 // Initialize the receiver.
                 this.listener = this.sbClient.createReceiver(this.topic, subscription);
+                this.logDebug('Receiver created for subscription', { subscription });
 
                 const receiveMessages = () => {
+                    this.logDebug('Polling subscription for messages', {
+                        subscription,
+                        maxConcurrentMessages: this.maxConcurrentMessages,
+                    });
                     // Use the current listener to receive messages
                     this.listener!
                         .receiveMessages(this.maxConcurrentMessages, { maxWaitTimeInMs: 5000 })
                         .then((messages) => {
                             if (messages.length === 0) {
+                                this.logDebug('No messages received in poll, continuing', { subscription });
                                 // No messages received; continue polling
                                 return receiveMessages();
                             }
 
+                            this.logDebug('Received messages from subscription', {
+                                subscription,
+                                count: messages.length,
+                            });
                             const processingPromises = messages.map((message) =>
-                                this.processMessageWithLockRenewal(message, handler)
+                                this.processMessageWithLockRenewal(message, handler, subscription)
                             );
 
-                            Promise.allSettled(processingPromises).then(() => {
+                            Promise.allSettled(processingPromises).then((results) => {
+                                const summary = results.reduce<Record<string, number>>((acc, result) => {
+                                    acc[result.status] = (acc[result.status] || 0) + 1;
+                                    return acc;
+                                }, {});
+                                this.logDebug('Finished processing message batch', {
+                                    subscription,
+                                    ...summary,
+                                });
                                 // Continue after processing the current batch
                                 receiveMessages();
                             });
                         })
                         .catch((error: any) => {
                             console.error("Error in message processing:", error);
+                            this.logDebug('Error in message processing', {
+                                subscription,
+                                error: this.formatError(error),
+                            });
 
                             // Determine if the error requires recreating the receiver.
                             if (this.shouldRecreateReceiver(error)) {
@@ -66,8 +95,13 @@ export class AzureServiceBusTopic implements IMessageTopic {
                                 }
                                 // Re-create the receiver to recover from connection errors.
                                 this.listener = this.sbClient.createReceiver(this.topic, subscription);
+                                this.logDebug('Receiver recreated after error', { subscription });
                             } else {
                                 console.error("Non-fatal error encountered, continuing polling:", error);
+                                this.logDebug('Non-fatal error encountered while polling', {
+                                    subscription,
+                                    error: this.formatError(error),
+                                });
                             }
                             // Continue polling after a short delay.
                             setTimeout(receiveMessages, 1000);
@@ -75,9 +109,15 @@ export class AzureServiceBusTopic implements IMessageTopic {
                 };
 
                 receiveMessages();
+                this.logDebug('Subscription loop started', { subscription });
                 resolve();
             } catch (error) {
                 console.error("Failed to subscribe:", error);
+                this.logDebug('Failed to subscribe', {
+                    subscription,
+                    error: this.formatError(error),
+                });
+                reject(error);
             }
         });
     }
@@ -96,9 +136,12 @@ export class AzureServiceBusTopic implements IMessageTopic {
     */
     private async processMessageWithLockRenewal(
         message: ServiceBusReceivedMessage,
-        handler: ITopicSubscription
+        handler: ITopicSubscription,
+        subscription: string
     ): Promise<void> {
         let isProcessingComplete = false;
+        const messageContext = this.buildServiceBusMessageContext(message, subscription);
+        this.logDebug('Processing received message', messageContext);
 
         // Using setInterval for lock renewal.
         const renewLock = async () => {
@@ -107,13 +150,22 @@ export class AzureServiceBusTopic implements IMessageTopic {
                 await this.listener!.renewMessageLock(message);
                 // Optionally, log successful renewal.
                 // console.log("Message lock renewed");
+                this.logDebug('Message lock renewed', messageContext);
             } catch (error: any) {
                 // If the lock is lost, stop trying to renew it.
                 if (error.code === "MessageLockLost") {
                     console.error("Message lock lost; stopping renewal.");
+                    this.logDebug('Message lock lost; stopping renewal', {
+                        ...messageContext,
+                        error: this.formatError(error),
+                    });
                     return;
                 } else {
                     console.error("Error renewing message lock:", error);
+                    this.logDebug('Error renewing message lock', {
+                        ...messageContext,
+                        error: this.formatError(error),
+                    });
                 }
             }
             // Schedule the next renewal after lockRenewalTime.
@@ -124,15 +176,24 @@ export class AzureServiceBusTopic implements IMessageTopic {
 
         try {
             // Process the message using the provided handler.
-            await handler.onReceive(QueueMessage.from(message.body));
+            const queueMessage = QueueMessage.from(message.body);
+            const queueMessageContext = this.buildQueueMessageContext(queueMessage, subscription);
+            this.logDebug('Invoking onReceive handler', queueMessageContext);
+            await handler.onReceive(queueMessage);
             await this.listener!.completeMessage(message);
-        } catch (error) {
+            this.logDebug('Message processed successfully', queueMessageContext);
+        } catch (error: any) {
             console.error("Error processing message:", error);
             await this.listener!.abandonMessage(message);
             // @ts-ignore: Assume handler.onError can accept any error.
+            this.logDebug('Error during message processing, invoking onError handler', {
+                ...messageContext,
+                error: this.formatError(error),
+            });
             await handler.onError(error);
         } finally {
             isProcessingComplete = true; // Stop further lock renewals.
+            this.logDebug('Finished processing message', messageContext);
         }
     }
 
@@ -140,6 +201,64 @@ export class AzureServiceBusTopic implements IMessageTopic {
     * Publishes a new message to the topic.
     */
     publish(message: QueueMessage): Promise<void> {
-        return this.sender.sendMessages({ body: message });
+        const messageContext = this.buildQueueMessageContext(message);
+        this.logDebug('Publishing message to topic', messageContext);
+        return this.sender.sendMessages({ body: message })
+            .then((result) => {
+                this.logDebug('Message published to topic', messageContext);
+                return result;
+            })
+            .catch((error) => {
+                this.logDebug('Failed to publish message to topic', {
+                    ...messageContext,
+                    error: this.formatError(error),
+                });
+                throw error;
+            });
+    }
+
+    private logDebug(message: string, context?: Record<string, unknown>): void {
+        if (!this.logger) {
+            return;
+        }
+        const formattedMessage = `[AzureServiceBusTopic:${this.topic}] ${message}`;
+        if (context) {
+            this.logger.debug(formattedMessage, context);
+        } else {
+            this.logger.debug(formattedMessage);
+        }
+    }
+
+    private formatError(error: unknown): string {
+        if (error instanceof Error) {
+            return `${error.name}: ${error.message}${error.stack ? ` | ${error.stack}` : ""}`;
+        }
+        if (typeof error === 'string') {
+            return error;
+        }
+        try {
+            return JSON.stringify(error);
+        } catch (stringifyError) {
+            return `Unable to stringify error: ${String(stringifyError)}`;
+        }
+    }
+
+    private buildQueueMessageContext(message: QueueMessage, subscription?: string): Record<string, unknown> {
+        return {
+            subscription,
+            messageId: message.messageId,
+            messageType: message.messageType,
+            publishedDate: message.publishedDate,
+        };
+    }
+
+    private buildServiceBusMessageContext(message: ServiceBusReceivedMessage, subscription: string): Record<string, unknown> {
+        return {
+            subscription,
+            messageId: message.messageId,
+            deliveryCount: message.deliveryCount,
+            enqueuedTimeUtc: message.enqueuedTimeUtc,
+            lockedUntilUtc: message.lockedUntilUtc,
+        };
     }
 }

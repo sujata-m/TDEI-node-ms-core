@@ -490,6 +490,8 @@ const topicObject = Core.getTopic(topicConfig,topic);
 
 ```
 
+> **Note:** Topic providers emit detailed debug logs only when explicitly enabled. Set `enableTopicLogging = true` on your queue configuration (for example, `AzureQueueConfig` or `LocalQueueConfig`) or export `ENABLE_TOPIC_LOGGING=true` in the environment to surface the additional diagnostics.
+
 ### Publishing message to topic
 
 Once the topic object is got, use `publish` method to publish the message to topic. 
