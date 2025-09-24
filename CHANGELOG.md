@@ -1,6 +1,7 @@
 # Change log
 
 ### v0.0.17
+- Added an opt-in `enableTopicLogging` flag (with `ENABLE_TOPIC_LOGGING` environment fallback) so topic providers only wire the shared logger and emit verbose diagnostics when explicitly requested.
 - Introduced a new helper method `shouldRecreateReceiver` that inspects errors (e.g., `GeneralError`, `ServiceCommunicationError`, errors containing "Unknown error occurred", or when `retryable` is true) to determine if the receiver should be reinitialized. This change ensures that transient or fatal connection errors do not break the polling loop.
 - Instead of rejecting the promise on errors (which would break the subscription), the updated logic:
   - Logs the error.

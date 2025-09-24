@@ -78,12 +78,23 @@ export class Core {
 
 
     static getTopic( topicName: string, qconfig: IQueueConfig | null = null, maxConcurrentMessages: number = os.cpus().length): Topic {
-        if (qconfig == null) {
-            return new Topic(this.config, topicName, maxConcurrentMessages);
+        const topicConfig = (qconfig ?? this.config) as IQueueConfig;
+        const loggingEnabled = Topic.isTopicLoggingEnabled(topicConfig);
+        let logger: ILoggable | undefined;
+
+        if (loggingEnabled) {
+            logger = this.logger;
+            if (!logger) {
+                try {
+                    logger = this.getLogger();
+                } catch (error) {
+                    // Swallow the error as logger is optional for topic initialization
+                    logger = undefined;
+                }
+            }
         }
-        else {
-            return new Topic(qconfig, topicName, maxConcurrentMessages);
-        }
+
+        return new Topic(topicConfig, topicName, maxConcurrentMessages, logger);
     }
 
     static getStorageClient(config: IStorageConfig | null = null): StorageClient | null {
